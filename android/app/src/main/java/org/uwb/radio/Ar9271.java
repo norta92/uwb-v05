@@ -26,11 +26,15 @@ final class Ar9271 {
     // AR9271 registers (from Linux ath9k reg.h / ar9002_phy.h)
     private static final int AR_CR = 0x0008;
     private static final int AR_CR_RXE = 0x00000004;
+    private static final int AR_IMR = 0x00a0;
+    private static final int AR_IMR_RXOK = 0x00000001;
+    private static final int AR_IMR_RXDESC = 0x00000002;
     private static final int AR_RTC_PLL_CONTROL = 0x7014;
     private static final int AR_RTC_RESET = 0x7040;
     private static final int AR_RTC_FORCE_WAKE = 0x704c;
-    private static final int AR_STA_ID1 = 0x8004;
     private static final int AR_RX_FILTER = 0x803C;
+    private static final int AR_MCAST_FIL0 = 0x8040;
+    private static final int AR_MCAST_FIL1 = 0x8044;
     private static final int AR_DIAG_SW = 0x8048;
     private static final int AR_DIAG_RX_DIS = 0x00000020;
     private static final int AR_DIAG_RX_ABORT = 0x02000000;
@@ -100,13 +104,13 @@ final class Ar9271 {
         log.line("INIT AR9271 monitor mode ch=" + channel + " (" + channelToFreq(channel) + " MHz)");
         htc.wmiCmd(HtcControl.WMI_FLUSH_RECV_CMDID, new byte[0]);
 
-        // Wake RTC, reset, and configure 2.4 GHz PLL
+        // Wake RTC, reset, and configure 2.4 GHz PLL (ref_div=5, pll_div=0x2c -> 0x142c)
         htc.regWrite(AR_RTC_FORCE_WAKE, 0x00000001);
         htc.regWrite(AR_RTC_RESET, 0x00000000);
         Thread.sleep(2);
         htc.regWrite(AR_RTC_RESET, 0x00000001);
         Thread.sleep(2);
-        htc.regWrite(AR_RTC_PLL_CONTROL, 0x00002850);
+        htc.regWrite(AR_RTC_PLL_CONTROL, 0x0000142C);
         Thread.sleep(2);
 
         log.line("INIT AR9271 loading " + (Ar9271InitVals.PAIRS.length / 2) + " baseband/MAC initvals");
@@ -120,19 +124,25 @@ final class Ar9271 {
         htc.regWrite(AR_PHY_AGC_CONTROL, agc | 0x00000001);
         Thread.sleep(5);
 
-        // Set HTC_MODE_11NG (1) and start target RX
+        // Set HTC_MODE_11NG (1), update target caps, and start target RX
         htc.wmiCmd(HtcControl.WMI_SET_MODE_CMDID, new byte[]{0, 1});
         htc.wmiCmd(HtcControl.WMI_ATH_INIT_CMDID, new byte[0]);
+        htc.wmiCmd(HtcControl.WMI_TARGET_IC_UPDATE_CMDID, new byte[]{0, 0, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0, 1, 0});
         htc.wmiCmd(HtcControl.WMI_START_RECV_CMDID, new byte[0]);
 
-        // Enable MAC RX engine + promiscuous/monitor filter
+        // Enable MAC RX engine + promiscuous/monitor filter + multicast all + RX interrupts
         htc.regRmw(AR_DIAG_SW, 0, AR_DIAG_RX_DIS | AR_DIAG_RX_ABORT);
         htc.regWrite(AR_RX_FILTER, MONITOR_RX_FILTER);
-        htc.regRmw(AR_STA_ID1, 0x00000000, 0x00000000);
+        htc.regWrite(AR_MCAST_FIL0, 0xFFFFFFFF);
+        htc.regWrite(AR_MCAST_FIL1, 0xFFFFFFFF);
+        htc.regRmw(AR_IMR, AR_IMR_RXOK | AR_IMR_RXDESC, 0);
         htc.regRmw(AR_CR, AR_CR_RXE, 0);
 
         htc.wmiCmd(HtcControl.WMI_ENABLE_INTR_CMDID, new byte[0]);
-        log.line("PASS AR9271 monitor RX active on ch=" + channel);
+        log.line(String.format(java.util.Locale.ROOT,
+                "PASS AR9271 monitor RX active ch=%d CR=0x%08x RXF=0x%08x PLL=0x%08x SYNTH=0x%08x",
+                channel, htc.regRead(AR_CR), htc.regRead(AR_RX_FILTER),
+                htc.regRead(AR_RTC_PLL_CONTROL), htc.regRead(AR_PHY_SYNTH_CONTROL)));
     }
 
     static void switchChannel(HtcControl htc, int channel, Log log) throws Exception {
@@ -268,6 +278,8 @@ final class Ar9271 {
 
                 byte[] rxBuf = new byte[16384];
                 boolean loggedRawMismatch = false;
+                int emptyPolls = 0;
+                long totalFrames = 0;
                 while (running.get()) {
                     int desiredCh = targetChannel.get();
                     if (desiredCh != currentCh) {
@@ -276,6 +288,7 @@ final class Ar9271 {
                     }
                     int n = connection.bulkTransfer(epBulkIn, rxBuf, rxBuf.length, 250);
                     if (n > 0) {
+                        emptyPolls = 0;
                         int parsed = parseUsbRxStream(rxBuf, n, (data, offset, length, rssi, status) -> {
                             if (pcap != null) {
                                 try {
@@ -285,10 +298,13 @@ final class Ar9271 {
                             }
                             if (onFrame != null) onFrame.onFrame(data, offset, length, rssi, status);
                         });
+                        totalFrames += parsed;
                         if (parsed == 0 && !loggedRawMismatch && n >= 4) {
                             loggedRawMismatch = true;
                             log.line("DEBUG bulk RX n=" + n + " head=" + HexFormat.of().formatHex(rxBuf, 0, Math.min(24, n)));
                         }
+                    } else if (totalFrames == 0 && ++emptyPolls == 16) {
+                        log.line("DEBUG bulk RX n=" + n + " (no data yet on ch=" + currentCh + ")");
                     }
                 }
 
