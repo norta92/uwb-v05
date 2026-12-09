@@ -30,8 +30,9 @@ final class Ar9271 {
             if(ep!=null)break;
         }
         if(iface==null)throw new IOException("USB endpoint 0x83 interrupt IN missing");
-        try(UsbDeviceConnection connection=manager.openDevice(device)){
-            if(connection==null)throw new IOException("openDevice: null (permission or detach)");
+        UsbDeviceConnection connection=manager.openDevice(device);
+        if(connection==null)throw new IOException("openDevice: null (permission or detach)");
+        try{
             log.line("PASS USB descriptor fd="+connection.getFileDescriptor());
             if(!connection.claimInterface(iface,false))throw new IOException("claimInterface: failed; close competing apps");
             try{
@@ -46,7 +47,8 @@ final class Ar9271 {
                 if(r!=0)throw new IOException("firmware_start returned "+r);
                 log.line("PASS firmware upload; waiting HTC READY");
                 // Interrupt endpoints use UsbRequest rather than bulkTransfer.
-                try(UsbRequest request=new UsbRequest()){
+                UsbRequest request=new UsbRequest();
+                try{
                     if(!request.initialize(connection,ep))throw new IOException("HTC request initialize failed");
                     java.nio.ByteBuffer buffer=java.nio.ByteBuffer.allocateDirect(512);
                     if(!request.queue(buffer))throw new IOException("HTC request queue failed");
@@ -54,9 +56,9 @@ final class Ar9271 {
                     int count=buffer.position(); byte[] bytes=new byte[count]; buffer.flip();buffer.get(bytes);
                     if(!ready(bytes,count))throw new IOException("HTC READY invalid; bytes="+count);
                     log.line("PASS HTC READY credits="+be(bytes,10)+" credit_size="+be(bytes,12));
-                }
+                }finally{request.close();}
             }finally{connection.releaseInterface(iface);}
-        }
+        }finally{connection.close();}
         log.line("BLOCKED monitor: HTC services, WMI, RF configuration and RX not implemented; USB session closed");
     }
 }
