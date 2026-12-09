@@ -19,7 +19,7 @@ final class Ar9271 {
         if (firmware.length!=51008 || !HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(firmware)).equals(HASH))
             throw new IOException("firmware: SHA-256 or length mismatch");
         log.line("PASS firmware SHA-256; 51008 bytes");
-        UsbInterface iface=null; UsbEndpoint ep=null;
+        UsbInterface iface=null; UsbEndpoint ep=null; UsbEndpoint out=null;
         for(int i=0;i<device.getInterfaceCount();i++){
             UsbInterface candidate=device.getInterface(i);
             if(candidate.getAlternateSetting()!=0) continue;
@@ -30,6 +30,8 @@ final class Ar9271 {
             if(ep!=null)break;
         }
         if(iface==null)throw new IOException("USB endpoint 0x83 interrupt IN missing");
+        for(int j=0;j<iface.getEndpointCount();j++){UsbEndpoint e=iface.getEndpoint(j);if(e.getAddress()==0x04&&e.getType()==UsbConstants.USB_ENDPOINT_XFER_INT)out=e;}
+        if(out==null)throw new IOException("USB endpoint 0x04 interrupt OUT missing");
         UsbDeviceConnection connection=manager.openDevice(device);
         if(connection==null)throw new IOException("openDevice: null (permission or detach)");
         try{
@@ -57,10 +59,11 @@ final class Ar9271 {
                     int count=buffer.position(); byte[] bytes=new byte[count]; buffer.flip();buffer.get(bytes);
                     if(!ready(bytes,count))throw new IOException("HTC READY invalid; bytes="+count+" hex="+HexFormat.of().formatHex(bytes));
                     log.line("PASS HTC READY credits="+be(bytes,10)+" credit_size="+be(bytes,12));
+                    int credits=be(bytes,10);
+                    HtcControl.negotiate(connection,ep,out,credits,log);
                 }finally{request.close();}
             }finally{connection.releaseInterface(iface);}
         }finally{connection.close();}
-        log.line("NOT_IMPLEMENTED HTC CONNECT_SERVICE; no monitor activation command sent");
-        log.line("NOT_IMPLEMENTED WMI, RF configuration, RX; USB session closed");
+        log.line("NOT_IMPLEMENTED RF initialization, monitor activation and RX; USB session closed after protocol test");
     }
 }
