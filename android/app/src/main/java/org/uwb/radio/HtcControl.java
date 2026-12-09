@@ -35,6 +35,8 @@ final class HtcControl {
     static final int WMI_REG_READ_CMDID = 0x0014;
     static final int WMI_REG_WRITE_CMDID = 0x0015;
     static final int WMI_TARGET_IC_UPDATE_CMDID = 0x0018;
+    static final int WMI_INT_STATS_CMDID = 0x001B;
+    static final int WMI_RX_STATS_CMDID = 0x001D;
 
     private final UsbDeviceConnection conn;
     private final UsbEndpoint epIn;

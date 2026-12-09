@@ -26,6 +26,9 @@ final class Ar9271 {
     // AR9271 registers (from Linux ath9k reg.h / ar9002_phy.h)
     private static final int AR_CR = 0x0008;
     private static final int AR_CR_RXE = 0x00000004;
+    private static final int AR_RXDP = 0x000C;
+    private static final int AR_IER = 0x0024;
+    private static final int AR_ISR = 0x0080;
     private static final int AR_IMR = 0x00a0;
     private static final int AR_IMR_RXOK = 0x00000001;
     private static final int AR_IMR_RXDESC = 0x00000002;
@@ -136,6 +139,7 @@ final class Ar9271 {
         htc.regWrite(AR_MCAST_FIL0, 0xFFFFFFFF);
         htc.regWrite(AR_MCAST_FIL1, 0xFFFFFFFF);
         htc.regRmw(AR_IMR, AR_IMR_RXOK | AR_IMR_RXDESC, 0);
+        htc.regWrite(AR_IER, 0x00000001);
         htc.regRmw(AR_CR, AR_CR_RXE, 0);
 
         htc.wmiCmd(HtcControl.WMI_ENABLE_INTR_CMDID, new byte[0]);
@@ -303,8 +307,20 @@ final class Ar9271 {
                             loggedRawMismatch = true;
                             log.line("DEBUG bulk RX n=" + n + " head=" + HexFormat.of().formatHex(rxBuf, 0, Math.min(24, n)));
                         }
-                    } else if (totalFrames == 0 && ++emptyPolls == 16) {
-                        log.line("DEBUG bulk RX n=" + n + " (no data yet on ch=" + currentCh + ")");
+                    } else if (totalFrames == 0 && ++emptyPolls == 8) {
+                        log.line(String.format(java.util.Locale.ROOT,
+                                "DEBUG bulk RX n=%d ch=%d IER=0x%08x IMR=0x%08x ISR=0x%08x RXDP=0x%08x DIAG=0x%08x AGC=0x%08x",
+                                n, currentCh,
+                                htc.regRead(AR_IER), htc.regRead(AR_IMR), htc.regRead(AR_ISR),
+                                htc.regRead(AR_RXDP), htc.regRead(AR_DIAG_SW), htc.regRead(AR_PHY_AGC_CONTROL)));
+                        try {
+                            byte[] intStats = htc.wmiCmd(HtcControl.WMI_INT_STATS_CMDID, new byte[0]);
+                            byte[] rxStats = htc.wmiCmd(HtcControl.WMI_RX_STATS_CMDID, new byte[0]);
+                            log.line("DEBUG WMI_INT_STATS=" + HexFormat.of().formatHex(intStats));
+                            log.line("DEBUG WMI_RX_STATS=" + HexFormat.of().formatHex(rxStats));
+                        } catch (Exception ex) {
+                            log.line("DEBUG stats err=" + ex.getMessage());
+                        }
                     }
                 }
 
