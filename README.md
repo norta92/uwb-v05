@@ -1,64 +1,45 @@
-# Universal WiFi Bridge v0.5.0 — experimental AR9271 boot
+# Universal WiFi Bridge — Interactive 0.6
 
-Actualización incremental de v0.4. Conserva MediaTek (consulta Netlink y snapshot Goldfinch) y añade inicialización USB AR9271 de firmware volátil, con validación del mensaje HTC READY. **No es aún un driver monitor completo**. No ejecuta comandos RF, no modifica NVRAM ni desasocia drivers del kernel. No incluye firmware ni código propietario.
+Experimental Android/Termux radio tool for the TP-Link TL-WN722N v1 (AR9271) and the MediaTek internal radio. **Not a complete monitor-mode driver.** Android scan results are not raw 802.11 capture.
 
-## Termux
-
+## Run
+Install Termux and matching Termux:API app, grant requested USB and Wi-Fi/location permissions, then:
 ```sh
-pkg install clang python termux-api
-mkdir -p ~/uwb-v05
- tar -xzf /sdcard/Download/universal-wifi-bridge-v0.5.tar.gz -C ~/uwb-v05 --strip-components=1
-cd ~/uwb-v05
+pkg install clang python termux-api git
+git clone -b interactive-v06 https://github.com/norta92/uwb-v05.git
+cd uwb-v05
 sh build.sh
-python3 dual.py audit
+python3 uwb.py
 ```
+For existing clones, switch to this branch after preserving local changes. Optional `iw` is used only for kernel-interface discovery. The menu works even when it is absent; errors are displayed.
 
-Termux:API debe estar instalado y autorizado. Con la TP-Link v1 conectada por OTG:
+## Interactive functions
+- Discover kernel interfaces via iw, Android Wi-Fi API availability and USB device paths. USB identity is verified during initialization, not inferred from the path.
+- AR9271 supervisor: checks SHA-256, waits for USB, identifies VID/PID, initializes firmware once per observed inventory change. Ctrl+C returns to menu. Android may request permission again. It does not keep a native session alive; transient disconnects between polls may be missed.
+- Kernel monitor status: choose a discovered interface and query its type. Does not change the active Android interface. Reports permission errors.
+- Android AP information: displays last available scan results and optionally refreshes the display every 15 seconds. Android controls scan freshness, permissions and throttling. Not a monitor listener.
+- AR9271 monitor status: explicitly reports unimplemented HTC service negotiation, WMI and RX.
+- Rotating local logs under logs/uwb.log; AP scan records and kernel inventory are not persisted by the interactive logger.
 
-```sh
-python3 dual.py usb-list
-python3 dual.py usb-identify
-```
+## Evidence and capability boundaries
+User hardware output reported AR9271 VID/PID 0cf3:9271, HTC READY, 51008 firmware bytes, 33 credits, 320-byte credits. Same native Generic Netlink probe returned EACCES in Termux and Goldfinch shell. These are historical device reports, not new tests performed by this branch. USB boot releases the interface after READY; a persistent WMI session, RF setup, raw monitor RX and PCAP remain unimplemented. No RF transmission commands, NVRAM writes or permission bypass are included.
 
-Para iniciar el firmware, conseguir **htc_9271-1.4.0.fw** de la distribución oficial linux-firmware, verificar su procedencia e integridad y guardarlo como `firmware/htc_9271-1.4.0.fw` dentro del proyecto. No utilizar firmware arbitrario. Desconectar y volver a conectar el adaptador antes del ensayo; no tener otra app o driver utilizándolo. El programa solicita acceso USB y reclama la interfaz sin forzar su liberación. La carga es en RAM y puede requerir desconexión física para reiniciar el adaptador.
+The repository **contains** firmware/htc_9271-1.4.0.fw, unlike the old archive README. The interactive supervisor requires SHA-256 78f7d592a95b419a02fde7440f30c606fc31a871cf0ce150ced40d4857173eb0 (recorded from user hardware session). The legacy dual.py boot command does not independently enforce this hash. Verify provenance and redistribution terms against upstream before publishing releases. Project license not yet selected.
 
-```sh
-mkdir -p firmware
-# Copiar el archivo oficial ya verificado a firmware/htc_9271-1.4.0.fw
-python3 dual.py usb-boot
-```
+## Layout
+- uwb.py: interactive supervisor and AP display
+- dual.py, bridge.py: legacy CLI and inventory/telemetry
+- ar9271_boot.c, usb_probe.c, usb-boot.sh: native USB boot/identity
+- probe.c, goldfinch-*.sh: MediaTek diagnostics
+- test_*.py, build.sh: unit tests and native build
+- evidence/: historical APK analysis, not a claim of runtime parity
+- firmware/: firmware image
+- docs/STATUS.md: capability matrix and development gates
 
-`htc_ready` significa que se recibió y validó un mensaje de inicialización HTC, no que exista captura monitor. El parser es deliberadamente estricto y puede rechazar variantes; un timeout no demuestra incompatibilidad. El firmware no se verifica criptográficamente dentro del programa: es responsabilidad del operador seleccionar y verificar el archivo oficial. No ejecutar boot desde dos procesos a la vez.
-
-## Goldfinch: comparación del mismo binario Netlink
-
-Desde Termux, tras compilar en Android:
-
-```sh
-cp probe /sdcard/Download/uwb-probe
-cp goldfinch-native.sh goldfinch-export.sh /sdcard/Download/
-```
-
-Desde Goldfinch, si el shell puede escribir y ejecutar en /data/local/tmp:
-
-```sh
-cp /sdcard/Download/uwb-probe /data/local/tmp/uwb-probe
-chmod 700 /data/local/tmp/uwb-probe
-sh /sdcard/Download/goldfinch-native.sh
-```
-
-Desde Termux: `python3 dual.py snapshot`. El snapshot no está autenticado y no es un agente IPC. La comparación usa el mismo ejecutable, con el contexto real de cada entorno. No elude permisos. El backend USB usa Termux:API, no se supone que Goldfinch pueda obtener el descriptor de esa aplicación.
-
-## Pruebas y límites
-
-11 pruebas Python heredadas y prueba C simulada del cargador: secuencia de bloques, terminación, escritura corta y parser HTC READY. Compilado con Clang C17 en Linux x86_64; pendiente de compilación Android de esta versión y ensayo USB real. La inicialización de servicios HTC/WMI, configuración RF, recepción 802.11 y exportación PCAP siguen pendientes. No se ha demostrado modo monitor interno ni externo.
-
-## Referencias
-
-- https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/wireless/ath/ath9k/hif_usb.c
-- https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/wireless/ath/ath9k/htc_hst.h
-- https://github.com/qca/open-ath9k-htc-firmware
-- https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/ath9k_htc/
+## References
+- https://github.com/termux/termux-api-package
+- https://developer.android.com/develop/connectivity/wifi/wifi-scan
 - https://developer.android.com/reference/android/hardware/usb/UsbDeviceConnection
-- https://raw.githubusercontent.com/termux/termux-api-package/master/scripts/termux-usb.in
-- Informes de análisis de APK en evidence/: se reutiliza el patrón de descriptor autorizado, no la biblioteca propietaria. La transferencia del descriptor de la APK a JNI sigue sin verificarse.
+- https://wireless.docs.kernel.org/en/latest/en/users/documentation/iw.html
+- https://github.com/torvalds/linux/tree/master/drivers/net/wireless/ath/ath9k
+- https://github.com/qca/open-ath9k-htc-firmware
