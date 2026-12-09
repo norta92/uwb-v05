@@ -22,6 +22,10 @@ public final class MainActivity extends Activity {
     private WifiManager wifi;
     private TextView inventory, output;
     private Spinner selector;
+    private TextView status;
+    private Button primary;
+    private boolean armed;
+    private ScrollView diagnostics;
     private Switch reconnect;
     private boolean busy, active, requesting;
     private int lastId=-1;
@@ -36,8 +40,8 @@ public final class MainActivity extends Activity {
             if(PERMISSION.equals(i.getAction())){
                 requesting=false;
                 UsbDevice d=find();
-                if(d!=null && d.getDeviceId()==pendingId && usb.hasPermission(d)) {log("PASS USB permission verified by UsbManager"); start(d);}
-                else log("BLOCKED USB permission: no grant for requested device; detached or denied");
+                if(armed && d!=null && d.getDeviceId()==pendingId && usb.hasPermission(d)) {log("PASS USB permission verified by UsbManager"); start(d);}
+                else {log("BLOCKED USB permission: no grant for requested device; detached or denied");armed=false;primary.setText("Iniciar");status.setText("Permiso USB no concedido");}
                 pendingId=-1;
             } else {
                 if(UsbManager.ACTION_USB_DEVICE_DETACHED.equals(i.getAction())){requesting=false;pendingId=-1;}
@@ -54,23 +58,34 @@ public final class MainActivity extends Activity {
         inventory=new TextView(this);root.addView(inventory);
         selector=new Spinner(this);
         selector.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Atheros AR9271 / USB","Wi-Fi interno / Android"}));root.addView(selector);
-        reconnect=new Switch(this);reconnect.setText("Reinicializar al reconectar (en primer plano)");root.addView(reconnect);
-        button(root,"Detectar interfaces y detalles",()->{refresh();describeInterfaces();});
-        button(root,"Inicializar / diagnosticar monitor",()->{
-            if(selector.getSelectedItemPosition()==1){describeInterfaces();worker.execute(()->log(NativeDiagnostics.probe()));}
-            else {UsbDevice d=find();if(d==null){log("WAIT conecte TP-Link v1");reconnect.setChecked(true);}else authorize(d);}
+        status=new TextView(this);status.setTextSize(18);status.setText("Listo para iniciar");root.addView(status);
+        reconnect=new Switch(this);reconnect.setText("Reconexión automática");reconnect.setChecked(true);root.addView(reconnect);
+        primary=new Button(this);primary.setText("Iniciar");root.addView(primary);
+        primary.setOnClickListener(v->{
+            if(busy||requesting){log("WAIT operación en curso; no se duplicará la inicialización");return;}
+            if(armed){armed=false;status.setText("Detenido");primary.setText("Iniciar");return;}
+            if(selector.getSelectedItemPosition()==1){
+                status.setText("Escaneo Android (no monitor)");
+                describeInterfaces();worker.execute(()->log(NativeDiagnostics.probe()));scan();
+            }else{
+                armed=true;primary.setText("Detener reconexión");status.setText("Inicializando AR9271");
+                UsbDevice d=find();if(d==null){status.setText("Conectá la TP-Link");log("WAIT conecte AR9271");}else authorize(d);
+            }
         });
-        button(root,"Escanear redes Wi-Fi (Android)",this::scan);
-        button(root,"Permisos y diagnóstico del sistema",()->{describeInterfaces();requestScanPermission();});
-        button(root,"Compartir diagnóstico",()->{
+        button(root,"Redes disponibles · Android",this::scan);
+        button(root,"Diagnóstico y detalles",()->{
+            boolean visible=diagnostics.getVisibility()!=android.view.View.VISIBLE;
+            diagnostics.setVisibility(visible?android.view.View.VISIBLE:android.view.View.GONE);
+            if(visible)describeInterfaces();
+        });
+        button(root,"Compartir informe",()->{
             Intent share=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,output.getText().toString());startActivity(Intent.createChooser(share,"Exportar diagnóstico"));
         });
-        button(root,"Limpiar consola",()->output.setText(""));
-        ScrollView scroll=new ScrollView(this);output=new TextView(this);output.setTextSize(13);output.setTextIsSelectable(true);output.setTextColor(Color.rgb(140,230,190));scroll.addView(output);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
+        diagnostics=new ScrollView(this);output=new TextView(this);output.setTextSize(13);output.setTextIsSelectable(true);output.setTextColor(Color.rgb(140,230,190));diagnostics.addView(output);root.addView(diagnostics,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         registerReceiver(receiver,new IntentFilter(PERMISSION),Context.RECEIVER_NOT_EXPORTED);
         IntentFilter topology=new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED);topology.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);registerReceiver(receiver,topology,Context.RECEIVER_NOT_EXPORTED);
         registerReceiver(scanReceiver,new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),Context.RECEIVER_EXPORTED);
-        log("Android 0.2 — diagnóstico experimental; monitor no implementado");
+        try{log("Android "+getPackageManager().getPackageInfo(getPackageName(),0).versionName+" — monitor no implementado");}catch(PackageManager.NameNotFoundException e){log("Version unavailable");}
     }
     private void button(LinearLayout root,String text,Runnable action){Button b=new Button(this);b.setText(text);b.setOnClickListener(v->action.run());root.addView(b);}
     private void log(String message){runOnUiThread(()->{
@@ -83,7 +98,7 @@ public final class MainActivity extends Activity {
     private void refresh(){
         UsbDevice d=find();int id=d==null?-1:d.getDeviceId();
         inventory.setText("Wi-Fi interno: "+(wifi!=null?"API presente":"no disponible")+"\nAR9271: "+(d==null?"desconectado":d.getDeviceName()+" / 0CF3:9271"));
-        if(id!=lastId){lastId=id;log(d==null?"USB desconectado":"USB detectado "+d.getDeviceName());if(d!=null&&reconnect.isChecked()&&!busy)authorize(d);}
+        if(id!=lastId){lastId=id;log(d==null?"USB desconectado":"USB detectado "+d.getDeviceName());if(d!=null&&armed&&reconnect.isChecked()&&!busy)authorize(d);}
     }
     private void authorize(UsbDevice d){
         if(busy||requesting)return;
@@ -93,11 +108,11 @@ public final class MainActivity extends Activity {
         catch(RuntimeException e){requesting=false;log("ERROR permission: "+e);}
     }
     private void start(UsbDevice d){
-        if(busy)return;busy=true;
+        if(busy)return;busy=true;primary.setEnabled(false);status.setText("Inicializando USB y firmware");
         worker.execute(()->{
-            try(InputStream in=getAssets().open("htc_9271-1.4.0.fw")){Ar9271.boot(usb,d,in.readAllBytes(),this::log);}
-            catch(Exception e){log("ERROR "+e.getClass().getSimpleName()+": "+e.getMessage());}
-            finally{runOnUiThread(()->busy=false);}
+            try(InputStream in=getAssets().open("htc_9271-1.4.0.fw")){Ar9271.boot(usb,d,in.readAllBytes(),this::log);runOnUiThread(()->status.setText("HTC/WMI verificados · monitor pendiente"));}
+            catch(Exception e){log("ERROR "+e.getClass().getSimpleName()+": "+e.getMessage());runOnUiThread(()->status.setText("Error de inicialización · ver diagnóstico"));}
+            finally{runOnUiThread(()->{busy=false;primary.setEnabled(true);});}
         });
     }
     private final BroadcastReceiver scanReceiver=new BroadcastReceiver(){
@@ -168,10 +183,15 @@ public final class MainActivity extends Activity {
         try{
             var results=wifi.getScanResults();
             log("Android AP results="+results.size()+" fresh="+fresh+"; not monitor capture");
+            diagnostics.setVisibility(android.view.View.VISIBLE);
             long now=SystemClock.elapsedRealtimeNanos()/1000;
-            for(var r:results)output.append(r.getWifiSsid()+" | "+r.BSSID+" | "+r.frequency+" MHz | "+r.level+" dBm | "+r.capabilities+" | age_ms="+Math.max(0,(now-r.timestamp)/1000)+"\n");
+            for(var r:results)output.append(cleanSsid(String.valueOf(r.getWifiSsid()))+" | "+r.BSSID+" | "+r.frequency+" MHz | "+r.level+" dBm | "+r.capabilities+" | age_ms="+Math.max(0,(now-r.timestamp)/1000)+"\n");
             if(results.isEmpty())log("WARN empty scan; check Wi-Fi, location, permissions and scan throttling");
         }catch(Exception e){log("ERROR scan results: "+e);}
+    }
+    private static String cleanSsid(String value){
+        String clean=value.replace("\u0000","").replace("\"","").trim();
+        return clean.isEmpty()||clean.equals("null")?"<SSID oculto>":clean;
     }
     @Override protected void onStart(){super.onStart();active=true;handler.post(poll);}
     @Override protected void onStop(){active=false;handler.removeCallbacks(poll);super.onStop();}
