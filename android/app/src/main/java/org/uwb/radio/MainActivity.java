@@ -486,7 +486,7 @@ public final class MainActivity extends Activity {
 
         runOnUiThread(() -> {
             setPrimaryState(true);
-            setBadge("MONITOR CH " + initialCh, ACCENT_GREEN);
+            setBadge("INICIALIZANDO USB/RF", ACCENT_BLUE);
         });
 
         worker.execute(() -> {
@@ -543,7 +543,12 @@ public final class MainActivity extends Activity {
         }
     };
 
+    private long lastInventoryLogMs = -10000L;
+
     private void describeInterfaces() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastInventoryLogMs < 3000L) return;
+        lastInventoryLogMs = now;
         log("DEVICE model=" + Build.MODEL + " board=" + Build.BOARD + " hardware=" + Build.HARDWARE + " sdk=" + Build.VERSION.SDK_INT + " kernel=" + System.getProperty("os.version"));
         log("PERMISSION fine_location=" + (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED));
         var location = getSystemService(android.location.LocationManager.class);

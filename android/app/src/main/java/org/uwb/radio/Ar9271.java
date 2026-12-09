@@ -144,7 +144,7 @@ final class Ar9271 {
 
         htc.wmiCmd(HtcControl.WMI_ENABLE_INTR_CMDID, new byte[0]);
         log.line(String.format(java.util.Locale.ROOT,
-                "PASS AR9271 monitor RX active ch=%d CR=0x%08x RXF=0x%08x PLL=0x%08x SYNTH=0x%08x",
+                "INFO AR9271 registers configured; RF reception not verified ch=%d CR=0x%08x RXF=0x%08x PLL=0x%08x SYNTH=0x%08x",
                 channel, htc.regRead(AR_CR), htc.regRead(AR_RX_FILTER),
                 htc.regRead(AR_RTC_PLL_CONTROL), htc.regRead(AR_PHY_SYNTH_CONTROL)));
     }
