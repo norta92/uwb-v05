@@ -19,7 +19,11 @@ jobs:
         with:
           gradle-version: '9.5.0'
       - name: Install Android SDK
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-36' 'build-tools;36.0.0'
       - name: Verify firmware
         run: echo '78f7d592a95b419a02fde7440f30c606fc31a871cf0ce150ced40d4857173eb0  firmware/htc_9271-1.4.0.fw' | sha256sum -c -
       - name: Build APK
