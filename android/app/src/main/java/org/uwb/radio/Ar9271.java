@@ -36,12 +36,13 @@ final class Ar9271 {
             log.line("PASS USB descriptor fd="+connection.getFileDescriptor());
             if(!connection.claimInterface(iface,false))throw new IOException("claimInterface: failed; close competing apps");
             try{
-                log.line("PASS interface "+iface.getId());
+                log.line("PASS interface "+iface.getId()+" control IN="+ep.getAddress()+" maxPacket="+ep.getMaxPacketSize());
                 for(int off=0;off<firmware.length;){
                     int n=Math.min(4096,firmware.length-off);
                     int r=connection.controlTransfer(0x40,0x30,(0x501000+off)>>8,0,firmware,off,n,2000);
                     if(r!=n)throw new IOException("firmware_upload offset="+off+" expected="+n+" actual="+r);
                     off+=n;
+                    log.line("FIRMWARE progress "+off+"/"+firmware.length);
                 }
                 int r=connection.controlTransfer(0x40,0x31,0x9030,0,null,0,2000);
                 if(r!=0)throw new IOException("firmware_start returned "+r);
@@ -54,11 +55,12 @@ final class Ar9271 {
                     if(!request.queue(buffer))throw new IOException("HTC request queue failed");
                     if(connection.requestWait(5000)!=request)throw new IOException("HTC request completion mismatch");
                     int count=buffer.position(); byte[] bytes=new byte[count]; buffer.flip();buffer.get(bytes);
-                    if(!ready(bytes,count))throw new IOException("HTC READY invalid; bytes="+count);
+                    if(!ready(bytes,count))throw new IOException("HTC READY invalid; bytes="+count+" hex="+HexFormat.of().formatHex(bytes));
                     log.line("PASS HTC READY credits="+be(bytes,10)+" credit_size="+be(bytes,12));
                 }finally{request.close();}
             }finally{connection.releaseInterface(iface);}
         }finally{connection.close();}
-        log.line("BLOCKED monitor: HTC services, WMI, RF configuration and RX not implemented; USB session closed");
+        log.line("NOT_IMPLEMENTED HTC CONNECT_SERVICE; no monitor activation command sent");
+        log.line("NOT_IMPLEMENTED WMI, RF configuration, RX; USB session closed");
     }
 }

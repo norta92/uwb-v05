@@ -25,6 +25,9 @@ public final class MainActivity extends Activity {
     private Switch reconnect;
     private boolean busy, active, requesting;
     private int lastId=-1;
+    private int pendingId=-1;
+    private boolean scanPending;
+    private final Runnable scanTimeout=()->{if(scanPending){scanPending=false;log("WARN scan timeout; showing cached results");displayScan(false);}};
     private final Runnable poll=new Runnable(){
         public void run(){ if(!active)return; refresh(); handler.postDelayed(this,2000); }
     };
@@ -32,10 +35,12 @@ public final class MainActivity extends Activity {
         public void onReceive(Context c,Intent i){
             if(PERMISSION.equals(i.getAction())){
                 requesting=false;
-                UsbDevice d=i.getParcelableExtra(UsbManager.EXTRA_DEVICE,UsbDevice.class);
-                if(d!=null && usb.hasPermission(d)) {log("PASS USB permission"); start(d);}
-                else log("BLOCKED USB permission denied or device detached");
+                UsbDevice d=find();
+                if(d!=null && d.getDeviceId()==pendingId && usb.hasPermission(d)) {log("PASS USB permission verified by UsbManager"); start(d);}
+                else log("BLOCKED USB permission: no grant for requested device; detached or denied");
+                pendingId=-1;
             } else {
+                if(UsbManager.ACTION_USB_DEVICE_DETACHED.equals(i.getAction())){requesting=false;pendingId=-1;}
                 log("USB topology changed");
                 refresh();
             }
@@ -50,12 +55,13 @@ public final class MainActivity extends Activity {
         selector=new Spinner(this);
         selector.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Atheros AR9271 / USB","Wi-Fi interno / Android"}));root.addView(selector);
         reconnect=new Switch(this);reconnect.setText("Reinicializar al reconectar (en primer plano)");root.addView(reconnect);
-        button(root,"Detectar interfaces",()->{refresh();log("Inventario actualizado");});
+        button(root,"Detectar interfaces y detalles",()->{refresh();describeInterfaces();});
         button(root,"Inicializar / diagnosticar monitor",()->{
-            if(selector.getSelectedItemPosition()==1){log("MediaTek: Android Wi-Fi API disponible="+(wifi!=null));log("BLOCKED monitor interno: Netlink denegado en pruebas previas; sin interfaz monitor autorizada");}
+            if(selector.getSelectedItemPosition()==1){describeInterfaces();worker.execute(()->log(NativeDiagnostics.probe()));}
             else {UsbDevice d=find();if(d==null){log("WAIT conecte TP-Link v1");reconnect.setChecked(true);}else authorize(d);}
         });
-        button(root,"Puntos de acceso (escaneo Android)",this::scan);
+        button(root,"Escanear redes Wi-Fi (Android)",this::scan);
+        button(root,"Permisos y diagnóstico del sistema",()->{describeInterfaces();requestScanPermission();});
         button(root,"Compartir diagnóstico",()->{
             Intent share=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,output.getText().toString());startActivity(Intent.createChooser(share,"Exportar diagnóstico"));
         });
@@ -63,7 +69,8 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);output=new TextView(this);output.setTextSize(13);output.setTextIsSelectable(true);output.setTextColor(Color.rgb(140,230,190));scroll.addView(output);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         registerReceiver(receiver,new IntentFilter(PERMISSION),Context.RECEIVER_NOT_EXPORTED);
         IntentFilter topology=new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED);topology.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);registerReceiver(receiver,topology,Context.RECEIVER_NOT_EXPORTED);
-        log("Android 0.1 — diagnóstico experimental; monitor no implementado");
+        registerReceiver(scanReceiver,new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),Context.RECEIVER_EXPORTED);
+        log("Android 0.2 — diagnóstico experimental; monitor no implementado");
     }
     private void button(LinearLayout root,String text,Runnable action){Button b=new Button(this);b.setText(text);b.setOnClickListener(v->action.run());root.addView(b);}
     private void log(String message){runOnUiThread(()->{
@@ -81,7 +88,7 @@ public final class MainActivity extends Activity {
     private void authorize(UsbDevice d){
         if(busy||requesting)return;
         if(usb.hasPermission(d)){start(d);return;}
-        requesting=true;
+        requesting=true;pendingId=d.getDeviceId();
         try{usb.requestPermission(d,PendingIntent.getBroadcast(this,0,new Intent(PERMISSION).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE));log("WAIT autorización USB");}
         catch(RuntimeException e){requesting=false;log("ERROR permission: "+e);}
     }
@@ -93,18 +100,80 @@ public final class MainActivity extends Activity {
             finally{runOnUiThread(()->busy=false);}
         });
     }
+    private final BroadcastReceiver scanReceiver=new BroadcastReceiver(){
+        public void onReceive(Context c,Intent i){
+            boolean updated=i.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED,false);
+            if(scanPending){scanPending=false;handler.removeCallbacks(scanTimeout);displayScan(updated);}
+        }
+    };
+    private void describeInterfaces(){
+        log("DEVICE model="+Build.MODEL+" board="+Build.BOARD+" hardware="+Build.HARDWARE+" sdk="+Build.VERSION.SDK_INT+" kernel="+System.getProperty("os.version"));
+        log("PERMISSION fine_location="+(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED));
+        var location=getSystemService(android.location.LocationManager.class);
+        log("LOCATION enabled="+(location!=null&&location.isLocationEnabled()));
+        if(wifi!=null)log("WIFI enabled="+wifi.isWifiEnabled()+" state="+wifi.getWifiState()+" 5GHz="+wifi.is5GHzBandSupported()+" 6GHz="+wifi.is6GHzBandSupported());
+        try{
+            var interfaces=java.net.NetworkInterface.getNetworkInterfaces();
+            if(interfaces!=null)while(interfaces.hasMoreElements()){
+                var n=interfaces.nextElement();
+                log("NET name="+n.getName()+" display="+n.getDisplayName()+" index="+n.getIndex()+" up="+n.isUp()+" mtu="+n.getMTU()+" virtual="+n.isVirtual());
+            }
+        }catch(Exception e){log("NET inventory error: "+e);}
+        if(usb!=null)for(UsbDevice d:usb.getDeviceList().values()){
+            log(String.format(java.util.Locale.ROOT,"USB %s VID=%04X PID=%04X product=%s manufacturer=%s version=%s permission=%s",d.getDeviceName(),d.getVendorId(),d.getProductId(),d.getProductName(),d.getManufacturerName(),d.getVersion(),usb.hasPermission(d)));
+            for(int j=0;j<d.getInterfaceCount();j++){
+                UsbInterface f=d.getInterface(j);
+                log("USB interface="+f.getId()+" alternate="+f.getAlternateSetting()+" class="+f.getInterfaceClass()+" subclass="+f.getInterfaceSubclass()+" protocol="+f.getInterfaceProtocol());
+                for(int k=0;k<f.getEndpointCount();k++){
+                    UsbEndpoint e=f.getEndpoint(k);
+                    log(String.format(java.util.Locale.ROOT,"USB endpoint=0x%02X type=%d direction=%d maxPacket=%d interval=%d",e.getAddress(),e.getType(),e.getDirection(),e.getMaxPacketSize(),e.getInterval()));
+                }
+            }
+        }
+    }
+    private boolean requestScanPermission(){
+        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)return true;
+        requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},1);
+        log("WAIT permiso de ubicación precisa necesario para escaneo Wi-Fi");
+        return false;
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(code==1){
+            if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED){log("PASS ubicación precisa");scan();}
+            else log("BLOCKED ubicación precisa denegada; revisar permisos de aplicación");
+        }
+    }
+    @SuppressWarnings("deprecation")
     private void scan(){
-        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},1);log("Conceda ubicación precisa y vuelva a consultar");return;
+        if(scanPending){log("WAIT escaneo en curso");return;}
+        if(!requestScanPermission())return;
+        var location=getSystemService(android.location.LocationManager.class);
+        if(location==null||!location.isLocationEnabled()){
+            log("BLOCKED ubicación del sistema desactivada");
+            startActivity(new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS));return;
+        }
+        if(wifi==null||!wifi.isWifiEnabled()){
+            log("BLOCKED Wi-Fi desactivado o API ausente");
+            startActivity(new Intent(android.provider.Settings.Panel.ACTION_WIFI));return;
         }
         try{
-            if(wifi==null){log("Wi-Fi API no disponible");return;}
+            scanPending=wifi.startScan();
+            log("Android startScan accepted="+scanPending+" (platform scan, not monitor)");
+            if(scanPending)handler.postDelayed(scanTimeout,20000);
+            else{log("WARN scan rejected: throttling or platform restriction possible");displayScan(false);}
+        }catch(SecurityException e){log("BLOCKED scan permission: "+e);}
+    }
+    private void displayScan(boolean fresh){
+        try{
             var results=wifi.getScanResults();
-            log("Android: "+results.size()+" resultados del último escaneo; no captura monitor");
-            for(var r:results)output.append(r.getWifiSsid()+" | "+r.BSSID+" | "+r.frequency+" MHz | "+r.level+" dBm | "+r.capabilities+"\n");
-        }catch(SecurityException e){log("BLOCKED Android scan: "+e.getMessage());}
+            log("Android AP results="+results.size()+" fresh="+fresh+"; not monitor capture");
+            long now=SystemClock.elapsedRealtimeNanos()/1000;
+            for(var r:results)output.append(r.getWifiSsid()+" | "+r.BSSID+" | "+r.frequency+" MHz | "+r.level+" dBm | "+r.capabilities+" | age_ms="+Math.max(0,(now-r.timestamp)/1000)+"\n");
+            if(results.isEmpty())log("WARN empty scan; check Wi-Fi, location, permissions and scan throttling");
+        }catch(Exception e){log("ERROR scan results: "+e);}
     }
     @Override protected void onStart(){super.onStart();active=true;handler.post(poll);}
     @Override protected void onStop(){active=false;handler.removeCallbacks(poll);super.onStop();}
-    @Override protected void onDestroy(){unregisterReceiver(receiver);worker.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){unregisterReceiver(receiver);unregisterReceiver(scanReceiver);handler.removeCallbacks(scanTimeout);worker.shutdown();super.onDestroy();}
 }
