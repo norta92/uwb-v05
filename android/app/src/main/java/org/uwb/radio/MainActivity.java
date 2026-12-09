@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private ScrollView scrollAps, scrollFrames, scrollConsole;
 
     private boolean armed, busy, active, requesting, scanPending;
+    private final UsbRetryPolicy usbRetry = new UsbRetryPolicy();
     private int lastId = -1, pendingId = -1, hopTick = 0, activeTab = 0;
     private final AtomicBoolean monitorRunning = new AtomicBoolean(false);
     private final AtomicInteger targetChannel = new AtomicInteger(1);
@@ -96,10 +97,12 @@ public final class MainActivity extends Activity {
                 requesting = false;
                 UsbDevice d = find();
                 if (armed && d != null && d.getDeviceId() == pendingId && usb.hasPermission(d)) {
+                    usbRetry.reset();
                     log("PASS USB permission verified by UsbManager");
                     start(d);
                 } else {
                     log("BLOCKED USB permission: no grant for requested device; detached or denied");
+                    usbRetry.defer(android.os.SystemClock.elapsedRealtime());
                     armed = false;
                     setPrimaryState(false);
                     setBadge("PERMISO DENEGADO", ACCENT_RED);
@@ -450,6 +453,7 @@ public final class MainActivity extends Activity {
                 + "   |   AR9271 USB: " + (d == null ? "desconectado" : d.getDeviceName() + " (0CF3:9271)"));
         if (id != lastId) {
             lastId = id;
+            usbRetry.reset();
             log(d == null ? "USB desconectado" : "USB detectado " + d.getDeviceName());
             if (d == null && !monitorRunning.get()) setBadge("DESCONECTADO", ACCENT_RED);
             else if (d != null && !monitorRunning.get()) setBadge("USB LISTO", ACCENT_BLUE);
@@ -459,6 +463,10 @@ public final class MainActivity extends Activity {
 
     private void authorize(UsbDevice d) {
         if (busy || requesting) return;
+        if (!usbRetry.allowed(android.os.SystemClock.elapsedRealtime())) {
+            log("WAIT USB permission retry cooldown");
+            return;
+        }
         if (usb.hasPermission(d)) {
             start(d);
             return;
@@ -471,6 +479,7 @@ public final class MainActivity extends Activity {
             log("WAIT autorización USB");
         } catch (RuntimeException e) {
             requesting = false;
+            usbRetry.defer(android.os.SystemClock.elapsedRealtime());
             log("ERROR permission: " + e);
         }
     }
